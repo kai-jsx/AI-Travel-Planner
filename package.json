@@ -9,6 +9,8 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@google/genai": "^3.10.0",
+    "genai": "^0.0.18",
     "next": "16.5.2",
     "openai": "^7.75.0",
     "react": "19.3.1",
