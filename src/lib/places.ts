@@ -1,4 +1,4 @@
-const USER_AGENT = "ai-travel-planner/0.1 (contact: eagarnandi@gmail.com)";
+const USER_AGENT = "ai-travel-planner/0.1 (contact: YOUR_EMAIL)";
 
 export type Candidate = {
   name: string;
@@ -22,6 +22,15 @@ type OsmElement = {
   tags?: Record<string, string>;
 };
 
+const OVERPASS_MIRRORS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+];
+
+// Names that are too vague or messy to show a traveler
+const VAGUE_NAME = /^(unidentified|dome|tomb|gate|pillar|market)$/i;
+
 async function geocodeCity(city: string) {
   const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(city)}`;
   const res = await fetch(url, { headers: { "User-Agent": USER_AGENT } });
@@ -33,12 +42,6 @@ async function geocodeCity(city: string) {
   return { south, north, west, east };
 }
 
-const OVERPASS_MIRRORS = [
-  "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
-  "https://overpass.private.coffee/api/interpreter",
-];
-
 async function fetchOsmPlaces(bbox: { south: number; north: number; west: number; east: number }) {
   const { south, north, west, east } = bbox;
   const b = `(${south},${west},${north},${east})`;
@@ -46,11 +49,12 @@ async function fetchOsmPlaces(bbox: { south: number; north: number; west: number
     [out:json][timeout:60];
     (
       nwr["tourism"~"^(attraction|museum|viewpoint|gallery|zoo|theme_park)$"]["name"]${b};
-      nwr["historic"~"^(monument|castle|temple|memorial|archaeological_site)$"]["name"]${b};
+      nwr["historic"~"^(monument|castle|fort|palace|temple|memorial|archaeological_site|tomb)$"]["name"]${b};
+      nwr["amenity"="place_of_worship"]["wikidata"]["name"]${b};
       nwr["amenity"="marketplace"]["name"]${b};
       nwr["leisure"="park"]["name"]${b};
     );
-    out tags center 200;
+    out tags center 400;
   `;
 
   let lastError = "no response";
@@ -67,22 +71,28 @@ async function fetchOsmPlaces(bbox: { south: number; north: number; west: number
           body: "data=" + encodeURIComponent(query),
         });
 
+        const text = await res.text();
+
         if (res.ok) {
-          const json = await res.json();
-          return (json.elements ?? []) as OsmElement[];
+          try {
+            const json = JSON.parse(text);
+            return (json.elements ?? []) as OsmElement[];
+          } catch {
+            // Server sent an XML or HTML error page with a 200 status
+            lastError = `${url} sent a non-JSON response (busy or timed out)`;
+          }
+        } else {
+          lastError = `${url} returned ${res.status}`;
         }
-        lastError = `${url} returned ${res.status}`;
       } catch (err) {
         lastError = `${url} failed: ${err instanceof Error ? err.message : String(err)}`;
       }
-      // Wait a bit longer after each failed attempt
-      await new Promise((r) => setTimeout(r, 1500 * attempt));
+      await new Promise((r) => setTimeout(r, 2000 * attempt));
     }
   }
 
   throw new Error(`Overpass is busy on all servers. Last error: ${lastError}`);
 }
-
 // Drop places that are closed, disused, abandoned, or demolished
 function isDead(tags: Record<string, string>) {
   if (tags.disused || tags.abandoned || tags.demolished) return true;
@@ -91,20 +101,40 @@ function isDead(tags: Record<string, string>) {
   );
 }
 
-function toCandidate(el: OsmElement): Candidate | null {
+// Higher score = more well-known and better documented
+function scoreTags(tags: Record<string, string>) {
+  let s = 0;
+  if (tags.wikipedia) s += 4;
+  if (tags.wikidata) s += 3;
+  if (tags.wikimedia_commons) s += 1;
+  if (tags.tourism === "attraction" || tags.tourism === "museum") s += 2;
+  if (["fort", "castle", "palace"].includes(tags.historic ?? "")) s += 2;
+  if (tags.opening_hours) s += 1;
+  if (tags.website || tags["contact:website"]) s += 1;
+  return s;
+}
+
+function toCandidate(el: OsmElement): { candidate: Candidate; score: number } | null {
   const tags = el.tags ?? {};
+  const name = tags.name?.trim();
   const lat = el.lat ?? el.center?.lat;
   const lng = el.lon ?? el.center?.lon;
-  if (!tags.name || lat === undefined || lng === undefined) return null;
+
+  if (!name || lat === undefined || lng === undefined) return null;
+  if (name.length < 5 || name.includes(";")) return null;
+  if (/unidentified/i.test(name) || VAGUE_NAME.test(name)) return null;
   if (isDead(tags)) return null;
 
   return {
-    name: tags.name,
-    category: tags.tourism ?? tags.historic ?? tags.leisure ?? tags.amenity ?? "attraction",
-    lat,
-    lng,
-    openingHours: tags.opening_hours,
-    hoursVerified: Boolean(tags.opening_hours),
+    candidate: {
+      name,
+      category: tags.tourism ?? tags.historic ?? tags.amenity ?? tags.leisure ?? "attraction",
+      lat,
+      lng,
+      openingHours: tags.opening_hours,
+      hoursVerified: Boolean(tags.opening_hours),
+    },
+    score: scoreTags(tags),
   };
 }
 
@@ -117,15 +147,18 @@ export async function getCandidates(city: string): Promise<Candidate[]> {
   const elements = await fetchOsmPlaces(bbox);
 
   const seen = new Set<string>();
-  const data: Candidate[] = [];
+  const scored: { candidate: Candidate; score: number }[] = [];
   for (const el of elements) {
-    const c = toCandidate(el);
-    if (!c || seen.has(c.name)) continue;
-    seen.add(c.name);
-    data.push(c);
+    const item = toCandidate(el);
+    if (!item || seen.has(item.candidate.name)) continue;
+    seen.add(item.candidate.name);
+    scored.push(item);
   }
 
-  const result = data.slice(0, 40);
+  // Best-known places first, then alphabetical for a stable order
+  scored.sort((a, b) => b.score - a.score || a.candidate.name.localeCompare(b.candidate.name));
+
+  const result = scored.slice(0, 40).map((s) => s.candidate);
   cache.set(key, { at: Date.now(), data: result });
   return result;
 }
