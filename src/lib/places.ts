@@ -33,30 +33,54 @@ async function geocodeCity(city: string) {
   return { south, north, west, east };
 }
 
+const OVERPASS_MIRRORS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+];
+
 async function fetchOsmPlaces(bbox: { south: number; north: number; west: number; east: number }) {
   const { south, north, west, east } = bbox;
   const b = `(${south},${west},${north},${east})`;
   const query = `
-    [out:json][timeout:25];
+    [out:json][timeout:60];
     (
       nwr["tourism"~"^(attraction|museum|viewpoint|gallery|zoo|theme_park)$"]["name"]${b};
       nwr["historic"~"^(monument|castle|temple|memorial|archaeological_site)$"]["name"]${b};
       nwr["amenity"="marketplace"]["name"]${b};
       nwr["leisure"="park"]["name"]${b};
     );
-    out center tags 300;
+    out tags center 200;
   `;
-  const res = await fetch("https://overpass-api.de/api/interpreter", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "User-Agent": USER_AGENT,
-    },
-    body: "data=" + encodeURIComponent(query),
-  });
-  if (!res.ok) throw new Error("Places service failed");
-  const json = await res.json();
-  return (json.elements ?? []) as OsmElement[];
+
+  let lastError = "no response";
+
+  for (const url of OVERPASS_MIRRORS) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": USER_AGENT,
+          },
+          body: "data=" + encodeURIComponent(query),
+        });
+
+        if (res.ok) {
+          const json = await res.json();
+          return (json.elements ?? []) as OsmElement[];
+        }
+        lastError = `${url} returned ${res.status}`;
+      } catch (err) {
+        lastError = `${url} failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      // Wait a bit longer after each failed attempt
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
+
+  throw new Error(`Overpass is busy on all servers. Last error: ${lastError}`);
 }
 
 // Drop places that are closed, disused, abandoned, or demolished
