@@ -1,4 +1,6 @@
-const USER_AGENT = "ai-travel-planner/0.1 (contact: YOUR_EMAIL)";
+import { getCommonsPhoto, type Photo } from "@/lib/photos";
+
+const USER_AGENT = "ai-travel-planner/0.1 (contact: eagarnandi@gmail.com)";
 
 export type Candidate = {
   name: string;
@@ -7,6 +9,7 @@ export type Candidate = {
   lng: number;
   openingHours?: string;
   hoursVerified: boolean;
+  photo?: Photo | null;
 };
 
 type Cached = { at: number; data: Candidate[] };
@@ -42,7 +45,12 @@ async function geocodeCity(city: string) {
   return { south, north, west, east };
 }
 
-async function fetchOsmPlaces(bbox: { south: number; north: number; west: number; east: number }) {
+async function fetchOsmPlaces(bbox: {
+  south: number;
+  north: number;
+  west: number;
+  east: number;
+}) {
   const { south, north, west, east } = bbox;
   const b = `(${south},${west},${north},${east})`;
   const query = `
@@ -93,11 +101,15 @@ async function fetchOsmPlaces(bbox: { south: number; north: number; west: number
 
   throw new Error(`Overpass is busy on all servers. Last error: ${lastError}`);
 }
+
 // Drop places that are closed, disused, abandoned, or demolished
 function isDead(tags: Record<string, string>) {
   if (tags.disused || tags.abandoned || tags.demolished) return true;
   return Object.keys(tags).some(
-    (k) => k.startsWith("disused:") || k.startsWith("abandoned:") || k.startsWith("was:")
+    (k) =>
+      k.startsWith("disused:") ||
+      k.startsWith("abandoned:") ||
+      k.startsWith("was:"),
   );
 }
 
@@ -114,7 +126,9 @@ function scoreTags(tags: Record<string, string>) {
   return s;
 }
 
-function toCandidate(el: OsmElement): { candidate: Candidate; score: number } | null {
+function toCandidate(
+  el: OsmElement,
+): { candidate: Candidate; score: number } | null {
   const tags = el.tags ?? {};
   const name = tags.name?.trim();
   const lat = el.lat ?? el.center?.lat;
@@ -128,7 +142,12 @@ function toCandidate(el: OsmElement): { candidate: Candidate; score: number } | 
   return {
     candidate: {
       name,
-      category: tags.tourism ?? tags.historic ?? tags.amenity ?? tags.leisure ?? "attraction",
+      category:
+        tags.tourism ??
+        tags.historic ??
+        tags.amenity ??
+        tags.leisure ??
+        "attraction",
       lat,
       lng,
       openingHours: tags.opening_hours,
@@ -146,6 +165,10 @@ export async function getCandidates(city: string): Promise<Candidate[]> {
   const bbox = await geocodeCity(city);
   const elements = await fetchOsmPlaces(bbox);
 
+  const elementsByName = new Map<string, OsmElement>(
+    elements.map((e): [string, OsmElement] => [e.tags?.name?.trim() ?? "", e]),
+  );
+
   const seen = new Set<string>();
   const scored: { candidate: Candidate; score: number }[] = [];
   for (const el of elements) {
@@ -156,9 +179,28 @@ export async function getCandidates(city: string): Promise<Candidate[]> {
   }
 
   // Best-known places first, then alphabetical for a stable order
-  scored.sort((a, b) => b.score - a.score || a.candidate.name.localeCompare(b.candidate.name));
+  scored.sort(
+    (a, b) =>
+      b.score - a.score || a.candidate.name.localeCompare(b.candidate.name),
+  );
 
-  const result = scored.slice(0, 40).map((s) => s.candidate);
+  const top = scored.slice(0, 40).map((s) => s.candidate);
+
+  // Fetch photos a few at a time to be gentle on the service
+  const result: Candidate[] = [];
+  for (let i = 0; i < top.length; i += 8) {
+    const chunk = top.slice(i, i + 8);
+    const photos = await Promise.all(
+      chunk.map((c) => {
+        const file = elementsByName.get(c.name)?.tags?.["wikimedia_commons"];
+        return file?.startsWith("File:")
+          ? getCommonsPhoto(file)
+          : Promise.resolve(null);
+      }),
+    );
+    chunk.forEach((c, j) => result.push({ ...c, photo: photos[j] }));
+  }
+
   cache.set(key, { at: Date.now(), data: result });
   return result;
 }
