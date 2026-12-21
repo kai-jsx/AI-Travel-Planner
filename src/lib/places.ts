@@ -1,4 +1,5 @@
 import { getCommonsPhoto, type Photo } from "@/lib/photos";
+import { mapInterests, type InterestRule } from "@/lib/interests";
 
 const USER_AGENT = "ai-travel-planner/0.1 (contact: eagarnandi@gmail.com)";
 
@@ -45,14 +46,17 @@ async function geocodeCity(city: string) {
   return { south, north, west, east };
 }
 
-async function fetchOsmPlaces(bbox: {
-  south: number;
-  north: number;
-  west: number;
-  east: number;
-}) {
+async function fetchOsmPlaces(
+  bbox: { south: number; north: number; west: number; east: number },
+  rules: InterestRule[],
+) {
   const { south, north, west, east } = bbox;
   const b = `(${south},${west},${north},${east})`;
+
+  const interestLines = rules
+    .map((r) => `nwr["${r.key}"~"^(${r.values.join("|")})$"]["name"]${b};`)
+    .join("\n      ");
+
   const query = `
     [out:json][timeout:60];
     (
@@ -61,8 +65,9 @@ async function fetchOsmPlaces(bbox: {
       nwr["amenity"="place_of_worship"]["wikidata"]["name"]${b};
       nwr["amenity"="marketplace"]["name"]${b};
       nwr["leisure"="park"]["name"]${b};
+      ${interestLines}
     );
-    out tags center 400;
+    out tags center 500;
   `;
 
   let lastError = "no response";
@@ -128,6 +133,7 @@ function scoreTags(tags: Record<string, string>) {
 
 function toCandidate(
   el: OsmElement,
+  rules: InterestRule[],
 ): { candidate: Candidate; score: number } | null {
   const tags = el.tags ?? {};
   const name = tags.name?.trim();
@@ -139,6 +145,9 @@ function toCandidate(
   if (/unidentified/i.test(name) || VAGUE_NAME.test(name)) return null;
   if (isDead(tags)) return null;
 
+  // Bonus when a place matches one of the traveler's interests
+  const interestMatch = rules.some((r) => r.values.includes(tags[r.key] ?? ""));
+
   return {
     candidate: {
       name,
@@ -147,23 +156,28 @@ function toCandidate(
         tags.historic ??
         tags.amenity ??
         tags.leisure ??
+        tags.shop ??
         "attraction",
       lat,
       lng,
       openingHours: tags.opening_hours,
       hoursVerified: Boolean(tags.opening_hours),
     },
-    score: scoreTags(tags),
+    score: scoreTags(tags) + (interestMatch ? 6 : 0),
   };
 }
 
-export async function getCandidates(city: string): Promise<Candidate[]> {
-  const key = city.trim().toLowerCase();
+export async function getCandidates(
+  city: string,
+  interests: string[] = [],
+): Promise<Candidate[]> {
+  const rules = await mapInterests(interests);
+  const key = `${city.trim().toLowerCase()}|${JSON.stringify(rules)}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.data;
 
   const bbox = await geocodeCity(city);
-  const elements = await fetchOsmPlaces(bbox);
+  const elements = await fetchOsmPlaces(bbox, rules);
 
   const elementsByName = new Map<string, OsmElement>(
     elements.map((e): [string, OsmElement] => [e.tags?.name?.trim() ?? "", e]),
@@ -172,19 +186,18 @@ export async function getCandidates(city: string): Promise<Candidate[]> {
   const seen = new Set<string>();
   const scored: { candidate: Candidate; score: number }[] = [];
   for (const el of elements) {
-    const item = toCandidate(el);
+    const item = toCandidate(el, rules);
     if (!item || seen.has(item.candidate.name)) continue;
     seen.add(item.candidate.name);
     scored.push(item);
   }
 
-  // Best-known places first, then alphabetical for a stable order
   scored.sort(
     (a, b) =>
       b.score - a.score || a.candidate.name.localeCompare(b.candidate.name),
   );
 
-  const top = scored.slice(0, 40).map((s) => s.candidate);
+  const top = scored.slice(0, 50).map((s) => s.candidate);
 
   // Fetch photos a few at a time to be gentle on the service
   const result: Candidate[] = [];
