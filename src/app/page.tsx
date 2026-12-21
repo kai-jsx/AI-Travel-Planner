@@ -1,114 +1,167 @@
 "use client";
 import { useState } from "react";
-import type { Itinerary } from "@/lib/schemas";
+import { useRouter } from "next/navigation";
+
+type Budget = "budget" | "mid" | "luxury";
+type Pace = "relaxed" | "balanced" | "packed";
+
+const BUDGETS: { value: Budget; label: string }[] = [
+  { value: "budget", label: "Budget" },
+  { value: "mid", label: "Mid-range" },
+  { value: "luxury", label: "Luxury" },
+];
+const PACES: { value: Pace; label: string }[] = [
+  { value: "relaxed", label: "Relaxed" },
+  { value: "balanced", label: "Balanced" },
+  { value: "packed", label: "Packed" },
+];
+
+function Segment<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="grid grid-cols-3 gap-2">
+      {options.map((o) => (
+        <button
+          type="button"
+          key={o.value}
+          onClick={() => onChange(o.value)}
+          className={`rounded-xl border px-3 py-2.5 text-sm font-medium transition ${
+            value === o.value
+              ? "border-teal-700 bg-teal-700 text-white shadow"
+              : "border-stone-200 bg-white text-stone-600 hover:border-teal-400"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export default function Home() {
+  const router = useRouter();
   const [destination, setDestination] = useState("Kyoto, Japan");
   const [days, setDays] = useState(3);
-  const [budget, setBudget] = useState<"budget" | "mid" | "luxury">("mid");
-  const [pace, setPace] = useState<"relaxed" | "balanced" | "packed">("balanced");
+  const [budget, setBudget] = useState<Budget>("mid");
+  const [pace, setPace] = useState<Pace>("balanced");
   const [interests, setInterests] = useState("culture, food");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [itinerary, setItinerary] = useState<Itinerary | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError(null);
-    setItinerary(null);
-
-    const res = await fetch("/api/itinerary", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        destination,
-        days,
-        budget,
-        pace,
-        interests: interests.split(",").map((s) => s.trim()).filter(Boolean),
-      }),
-    });
-
-    const data = await res.json();
-    if (!res.ok) setError("Could not generate the plan. Check the terminal for details.");
-    else setItinerary(data);
-    setLoading(false);
+    try {
+      const res = await fetch("/api/itinerary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          destination,
+          days,
+          budget,
+          pace,
+          interests: interests.split(",").map((s) => s.trim()).filter(Boolean),
+        }),
+      });
+      const text = await res.text();
+      let data: { id?: string; error?: unknown };
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Error("The planner returned an unexpected response. Please try again.");
+      }
+      if (!res.ok) {
+        throw new Error(typeof data.error === "string" ? data.error : "Please check your details and try again.");
+      }
+      router.push(`/trip/${data.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+      setLoading(false);
+    }
   }
 
   return (
-    <main className="mx-auto max-w-2xl p-8">
-      <h1 className="mb-6 text-3xl font-bold">AI Travel Planner</h1>
+    <main className="min-h-screen bg-gradient-to-b from-amber-50 via-white to-teal-50 px-6 py-16 text-stone-800">
+      <div className="mx-auto max-w-xl">
+        <p className="text-sm font-semibold uppercase tracking-widest text-teal-700">AI Travel Planner</p>
+        <h1 className="mt-3 text-4xl font-bold leading-tight md:text-5xl">
+          Plan your next trip in seconds
+        </h1>
+        <p className="mt-4 text-stone-600">
+          Real places, verified on the map, arranged into a day-by-day plan you can share.
+        </p>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-        <label className="flex flex-col gap-1">
-          Destination
-          <input className="rounded border p-2" value={destination}
-            onChange={(e) => setDestination(e.target.value)} />
-        </label>
+        <form
+          onSubmit={handleSubmit}
+          className="mt-10 space-y-7 rounded-3xl border border-stone-200 bg-white p-8 shadow-xl shadow-teal-900/5"
+        >
+          <label className="block">
+            <span className="text-sm font-medium">Destination</span>
+            <input
+              className="mt-2 w-full rounded-xl border border-stone-200 px-4 py-3 outline-none transition focus:border-teal-600 focus:ring-4 focus:ring-teal-600/10"
+              value={destination}
+              onChange={(e) => setDestination(e.target.value)}
+              placeholder="e.g. Lisbon, Portugal"
+            />
+          </label>
 
-        <label className="flex flex-col gap-1">
-          Days
-          <input type="number" min={1} max={14} className="rounded border p-2" value={days}
-            onChange={(e) => setDays(Number(e.target.value))} />
-        </label>
+          <div className="grid grid-cols-2 gap-5">
+            <label className="block">
+              <span className="text-sm font-medium">Days</span>
+              <input
+                type="number"
+                min={1}
+                max={14}
+                className="mt-2 w-full rounded-xl border border-stone-200 px-4 py-3 outline-none focus:border-teal-600 focus:ring-4 focus:ring-teal-600/10"
+                value={days}
+                onChange={(e) => setDays(Number(e.target.value))}
+              />
+            </label>
+            <label className="block">
+              <span className="text-sm font-medium">Interests</span>
+              <input
+                className="mt-2 w-full rounded-xl border border-stone-200 px-4 py-3 outline-none focus:border-teal-600 focus:ring-4 focus:ring-teal-600/10"
+                value={interests}
+                onChange={(e) => setInterests(e.target.value)}
+                placeholder="culture, food"
+              />
+            </label>
+          </div>
 
-        <label className="flex flex-col gap-1">
-          Budget
-          <select className="rounded border p-2" value={budget}
-            onChange={(e) => setBudget(e.target.value as typeof budget)}>
-            <option value="budget">Budget</option>
-            <option value="mid">Mid-range</option>
-            <option value="luxury">Luxury</option>
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-1">
-          Pace
-          <select className="rounded border p-2" value={pace}
-            onChange={(e) => setPace(e.target.value as typeof pace)}>
-            <option value="relaxed">Relaxed</option>
-            <option value="balanced">Balanced</option>
-            <option value="packed">Packed</option>
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-1">
-          Interests (comma separated)
-          <input className="rounded border p-2" value={interests}
-            onChange={(e) => setInterests(e.target.value)} />
-        </label>
-
-        <button disabled={loading}
-          className="rounded bg-black p-2 text-white disabled:opacity-50">
-          {loading ? "Planning your days..." : "Plan my trip"}
-        </button>
-      </form>
-
-      {error && <p className="mt-4 text-red-600">{error}</p>}
-
-      {itinerary && (
-        <section className="mt-8 flex flex-col gap-6">
-          {itinerary.days.map((day) => (
-            <div key={day.dayNumber} className="rounded border p-4">
-              <h2 className="text-xl font-semibold">
-                Day {day.dayNumber}: {day.theme}
-              </h2>
-              <ul className="mt-2 flex flex-col gap-2">
-                {day.activities.map((a, i) => (
-                  <li key={i}>
-                    <span className="font-medium">{a.time}</span> {a.placeName}
-                    <span className="text-sm text-gray-600">
-                      {" "}({a.durationMinutes} min, {a.estimatedCost})
-                    </span>
-                    <p className="text-sm">{a.description}</p>
-                  </li>
-                ))}
-              </ul>
+          <div>
+            <span className="text-sm font-medium">Budget</span>
+            <div className="mt-2">
+              <Segment options={BUDGETS} value={budget} onChange={setBudget} />
             </div>
-          ))}
-        </section>
-      )}
+          </div>
+
+          <div>
+            <span className="text-sm font-medium">Pace</span>
+            <div className="mt-2">
+              <Segment options={PACES} value={pace} onChange={setPace} />
+            </div>
+          </div>
+
+          {error && (
+            <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>
+          )}
+
+          <button
+            disabled={loading}
+            className="w-full rounded-xl bg-gradient-to-r from-teal-700 to-emerald-600 py-3.5 font-semibold text-white shadow-lg transition hover:shadow-xl disabled:opacity-60"
+          >
+            {loading ? "Finding places and planning… (up to a minute)" : "Plan my trip"}
+          </button>
+        </form>
+      </div>
     </main>
   );
 }

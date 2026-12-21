@@ -6,6 +6,7 @@ import { TripRequestSchema, ItinerarySchema } from "@/lib/schemas";
 import { supabase } from "@/lib/supabase";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+export const maxDuration = 60;
 
 const SYSTEM_PROMPT =
   "You are an expert travel planner. Build a day-by-day itinerary using ONLY the " +
@@ -52,6 +53,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: message }, { status: 502 });
   }
 
+  // Too few places means the destination is too broad or unknown
+  if (candidates.length < 5) {
+    return NextResponse.json(
+      {
+        error: `Not enough places found for "${trip.destination}". Try a city, such as "Kolkata, India".`,
+      },
+      { status: 422 },
+    );
+  }
+
   const allowed = new Set(candidates.map((c) => c.name));
   const shortlist = candidates.map((c) => `- ${c.name} (${c.category})`).join("\n");
 
@@ -82,15 +93,30 @@ export async function POST(req: Request) {
   }
 
   // 4. Remove any stop that isn't in the shortlist
-  const itinerary = {
-    ...checked.data,
-    days: checked.data.days.map((d) => ({
-      ...d,
-      activities: d.activities.filter((a) => allowed.has(a.placeName)),
-    })),
-  };
+  const days = checked.data.days.map((d) => ({
+    ...d,
+    activities: d.activities.filter((a) => allowed.has(a.placeName)),
+  }));
 
-  // 5. Save the trip
+  // Never save a plan with zero stops
+  const totalStops = days.reduce((n, d) => n + d.activities.length, 0);
+  if (totalStops === 0) {
+    return NextResponse.json(
+      { error: "The planner could not build a plan from these places. Please try again." },
+      { status: 422 },
+    );
+  }
+
+  // 5. Store coordinates and photos per place so the trip page needs no extra lookups
+  const places = Object.fromEntries(
+    candidates.map((c) => [
+      c.name,
+      { lat: c.lat, lng: c.lng, category: c.category, photo: c.photo ?? null },
+    ]),
+  );
+  const itinerary = { destination: checked.data.destination, days, places };
+
+  // 6. Save the trip
   const { data: saved, error } = await supabase
     .from("trips")
     .insert({ destination: trip.destination, request: trip, itinerary })

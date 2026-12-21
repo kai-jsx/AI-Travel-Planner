@@ -12,6 +12,7 @@
     "@google/genai": "^3.10.0",
     "@supabase/supabase-js": "^2.120.1",
     "genai": "^0.0.18",
+    "leaflet": "^1.9.4",
     "next": "16.5.2",
     "openai": "^7.75.0",
     "react": "19.3.1",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/leaflet": "^1.9.23",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
