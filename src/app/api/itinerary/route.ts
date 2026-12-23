@@ -9,10 +9,17 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 export const maxDuration = 60;
 
 const SYSTEM_PROMPT =
-  "You are an expert travel planner. Build a day-by-day itinerary using ONLY the " +
-  "places in the provided shortlist. Use the placeName field to copy a shortlist " +
-  "name exactly. Group nearby places on the same day, respect the pace and budget, " +
-  "and use 24-hour times. Do not invent places.";
+  "You plan a day-by-day trip for one traveler. The traveler describes how they want to travel " +
+  "through their interests and remarks. There is no fixed ranking between them: read the whole " +
+  "description and plan the trip the way this particular person would most likely want it, including " +
+  "any balance between activities, rest, food, nightlife, and sightseeing their words suggest. " +
+  "Pace and budget are starting defaults; the traveler's own words can change them. " +
+  "If the description is vague, choose a sensible balance and keep it consistent. " +
+  "Use placeName to copy a name from the shortlist exactly, and use only shortlist names. " +
+  "The shortlist notes ('for <theme>') only help you decide what fits. Never write them, " +
+  "or the words 'shortlist', 'theme', 'interest', 'remarks', or any tag, into the output. " +
+  "Group nearby places on the same day, use 24-hour times, and describe each place in plain language. " +
+  "If the shortlist does not cover something the traveler wants, leave it out rather than inventing a place.";
 
 // Retries briefly when Gemini is overloaded (503) or rate limited (429)
 async function askGemini(contents: string) {
@@ -40,20 +47,20 @@ async function askGemini(contents: string) {
 export async function POST(req: Request) {
   const parsed = TripRequestSchema.safeParse(await req.json());
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    const message = parsed.error.issues[0]?.message ?? "Please check your details.";
+    return NextResponse.json({ error: message }, { status: 400 });
   }
   const trip = parsed.data;
 
-  // 1. Find real places. Return JSON even if this step fails
+  // 1. Find real places, shaped by the traveler's interests and remarks
   let candidates: Candidate[];
   try {
-    candidates = await getCandidates(trip.destination);
+    candidates = await getCandidates(trip.destination, trip.interests, trip.remarks);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Places lookup failed";
     return NextResponse.json({ error: message }, { status: 502 });
   }
 
-  // Too few places means the destination is too broad or unknown
   if (candidates.length < 5) {
     return NextResponse.json(
       {
@@ -63,14 +70,24 @@ export async function POST(req: Request) {
     );
   }
 
-  const allowed = new Set(candidates.map((c) => c.name));
-  const shortlist = candidates.map((c) => `- ${c.name} (${c.category})`).join("\n");
+  // Interests were given but none matched a place, so the plan would ignore them
+  if (trip.interests.length > 0 && candidates.every((c) => !c.interest)) {
+    return NextResponse.json(
+      { error: "The planner could not match your interests right now. Please try again in a minute." },
+      { status: 503 },
+    );
+  }
 
-  // 2. Ask Gemini for a plan
+  const allowed = new Set(candidates.map((c) => c.name));
+  const shortlist = candidates
+    .map((c) => `- ${c.name} (${c.category}${c.interest ? `, for ${c.interest}` : ""})`)
+    .join("\n");
+
+  // 2. Ask Gemini for a plan from the traveler's full description
   let response;
   try {
     response = await askGemini(
-      `Trip request:\n${JSON.stringify(trip)}\n\nShortlist:\n${shortlist}`,
+      `Traveler's description (JSON):\n${JSON.stringify(trip)}\n\nShortlist:\n${shortlist}`,
     );
   } catch {
     return NextResponse.json(
@@ -98,7 +115,6 @@ export async function POST(req: Request) {
     activities: d.activities.filter((a) => allowed.has(a.placeName)),
   }));
 
-  // Never save a plan with zero stops
   const totalStops = days.reduce((n, d) => n + d.activities.length, 0);
   if (totalStops === 0) {
     return NextResponse.json(
@@ -116,7 +132,7 @@ export async function POST(req: Request) {
   );
   const itinerary = { destination: checked.data.destination, days, places };
 
-  // 6. Save the trip
+  // 6. Save the trip, including the request and remarks
   const { data: saved, error } = await supabase
     .from("trips")
     .insert({ destination: trip.destination, request: trip, itinerary })

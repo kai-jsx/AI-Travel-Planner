@@ -16,6 +16,9 @@ const PACES: { value: Pace; label: string }[] = [
   { value: "packed", label: "Packed" },
 ];
 
+const INPUT =
+  "mt-2 w-full rounded-xl border border-stone-200 px-4 py-3 outline-none transition focus:border-teal-600 focus:ring-4 focus:ring-teal-600/10";
+
 function Segment<T extends string>({
   options,
   value,
@@ -47,16 +50,24 @@ function Segment<T extends string>({
 
 export default function Home() {
   const router = useRouter();
-  const [destination, setDestination] = useState("Kyoto, Japan");
+  const [destination, setDestination] = useState("Kolkata, India");
   const [days, setDays] = useState(3);
   const [budget, setBudget] = useState<Budget>("mid");
   const [pace, setPace] = useState<Pace>("balanced");
-  const [interests, setInterests] = useState("culture, food");
+  const [interests, setInterests] = useState("");
+  const [remarks, setRemarks] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const interestList = interests.split(",").map((s) => s.trim()).filter(Boolean);
+
+    if (interestList.length === 0 && remarks.trim() === "") {
+      setError("Add at least one interest or a remark.");
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
@@ -68,7 +79,8 @@ export default function Home() {
           days,
           budget,
           pace,
-          interests: interests.split(",").map((s) => s.trim()).filter(Boolean),
+          interests: interestList,
+          remarks: remarks.trim(),
         }),
       });
       const text = await res.text();
@@ -79,7 +91,9 @@ export default function Home() {
         throw new Error("The planner returned an unexpected response. Please try again.");
       }
       if (!res.ok) {
-        throw new Error(typeof data.error === "string" ? data.error : "Please check your details and try again.");
+        throw new Error(
+          typeof data.error === "string" ? data.error : "Please check your details and try again.",
+        );
       }
       router.push(`/trip/${data.id}`);
     } catch (err) {
@@ -96,7 +110,7 @@ export default function Home() {
           Plan your next trip in seconds
         </h1>
         <p className="mt-4 text-stone-600">
-          Real places, verified on the map, arranged into a day-by-day plan you can share.
+          Tell us what you love and how you like to travel. We build the plan around you.
         </p>
 
         <form
@@ -106,7 +120,7 @@ export default function Home() {
           <label className="block">
             <span className="text-sm font-medium">Destination</span>
             <input
-              className="mt-2 w-full rounded-xl border border-stone-200 px-4 py-3 outline-none transition focus:border-teal-600 focus:ring-4 focus:ring-teal-600/10"
+              className={INPUT}
               value={destination}
               onChange={(e) => setDestination(e.target.value)}
               placeholder="e.g. Lisbon, Portugal"
@@ -120,7 +134,7 @@ export default function Home() {
                 type="number"
                 min={1}
                 max={14}
-                className="mt-2 w-full rounded-xl border border-stone-200 px-4 py-3 outline-none focus:border-teal-600 focus:ring-4 focus:ring-teal-600/10"
+                className={INPUT}
                 value={days}
                 onChange={(e) => setDays(Number(e.target.value))}
               />
@@ -128,13 +142,24 @@ export default function Home() {
             <label className="block">
               <span className="text-sm font-medium">Interests</span>
               <input
-                className="mt-2 w-full rounded-xl border border-stone-200 px-4 py-3 outline-none focus:border-teal-600 focus:ring-4 focus:ring-teal-600/10"
+                className={INPUT}
                 value={interests}
                 onChange={(e) => setInterests(e.target.value)}
-                placeholder="culture, food"
+                placeholder="food, clubbing, art"
               />
             </label>
           </div>
+
+          <label className="block">
+            <span className="text-sm font-medium">Remarks (your own words, any style)</span>
+            <textarea
+              rows={4}
+              className={INPUT}
+              value={remarks}
+              onChange={(e) => setRemarks(e.target.value)}
+              placeholder="e.g. I want to rest at my hotel in the day and go out at night. No temples."
+            />
+          </label>
 
           <div>
             <span className="text-sm font-medium">Budget</span>

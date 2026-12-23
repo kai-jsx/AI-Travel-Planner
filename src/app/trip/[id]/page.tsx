@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import TripMap from "@/components/TripMap";
 import ShareButton from "@/components/ShareButton";
+import { connection } from "next/server";
 
 type Photo = { url: string; thumbUrl: string; credit: string; license: string; pageUrl: string };
 type Place = { lat: number; lng: number; category: string; photo: Photo | null };
@@ -15,6 +16,7 @@ function Chip({ children }: { children: React.ReactNode }) {
 }
 
 export default async function TripPage({ params }: { params: Promise<{ id: string }> }) {
+  await connection(); // ensure the database connection is established before proceeding
   const { id } = await params;
   const { data: trip } = await supabase
     .from("trips")
